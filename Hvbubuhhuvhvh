@@ -2972,7 +2972,6 @@ local function flyauraSetup(state)
             if old then old:Destroy() end
             if _G.FlyCon1 then _G.FlyCon1:Disconnect() _G.FlyCon1 = nil end
             if _G.FlyCon2 then _G.FlyCon2:Disconnect() _G.FlyCon2 = nil end
-            if _G.FlyCon3 then _G.FlyCon3:Disconnect() _G.FlyCon3 = nil end
             if lp.Character and lp.Character:FindFirstChildOfClass("Humanoid") then
                 lp.Character:FindFirstChildOfClass("Humanoid"):ChangeState(Enum.HumanoidStateType.GettingUp)
             end
@@ -2989,8 +2988,6 @@ local function flyauraSetup(state)
         _G.CKO_FLYAURA_GUI = gui
         local SPEED = 2.0
         local V_SPEED = 2.5
-        local FLY_STEP_MIN = 0.5
-        local FLY_STEP_MAX = 8.0 -- UNCALIBRATED: highest per-frame step (at 60 fps) the server tolerates before rubber-banding; unknown until tested in the game
         local mov = {W=false,A=false,S=false,D=false,Up=false,Down=false}
         local presionando = false
         local pad = Instance.new("Frame", gui)
@@ -3066,25 +3063,30 @@ local function flyauraSetup(state)
             end
             return false
         end
-        local overlapParams = OverlapParams.new()
-        overlapParams.FilterType = Enum.RaycastFilterType.Exclude
-        local NOCLIP_SHRINK = 0.6 -- UNCALIBRATED: bounding box shrink in studs so standing on the floor does not count as inside a wall
-        local function dentroDePared()
-            local char = lp.Character
-            if not char then return false end
-            overlapParams.FilterDescendantsInstances = {char}
-            local cf, size = char:GetBoundingBox()
-            local box = Vector3.new(math.max(size.X - NOCLIP_SHRINK, 0.1), math.max(size.Y - NOCLIP_SHRINK, 0.1), math.max(size.Z - NOCLIP_SHRINK, 0.1))
-            for _, part in ipairs(workspace:GetPartBoundsInBox(cf, box, overlapParams)) do
-                if part.CanCollide then return true end
-            end
-            return false
-        end
+        local rayParams = RaycastParams.new()
+        rayParams.FilterType = Enum.RaycastFilterType.Exclude
+        rayParams.IgnoreWater = true
         local function noclipPared()
             local char = lp.Character
             if not char then return end
-            for _, part in ipairs(char:GetDescendants()) do
-                if part:IsA("BasePart") and part.CanCollide then part.CanCollide = false end
+            local hrp = char:FindFirstChild("HumanoidRootPart")
+            if not hrp then return end
+            rayParams.FilterDescendantsInstances = {char}
+            local dir = Vector3.new(0,0,0)
+            if mov.W then dir += workspace.CurrentCamera.CFrame.LookVector end
+            if mov.S then dir -= workspace.CurrentCamera.CFrame.LookVector end
+            if mov.A then dir -= workspace.CurrentCamera.CFrame.RightVector end
+            if mov.D then dir += workspace.CurrentCamera.CFrame.RightVector end
+            if mov.Up then dir += Vector3.new(0,1,0) end
+            if mov.Down then dir += Vector3.new(0,-1,0) end
+            if dir.Magnitude == 0 then return end
+            local ray = workspace:Raycast(hrp.Position, dir.Unit * 4, rayParams)
+            if ray and ray.Instance and ray.Instance.CanCollide then
+                local pared = ray.Instance
+                pared.CanCollide = false
+                task.delay(0.4, function()
+                    pcall(function() pared.CanCollide = true end)
+                end)
             end
         end
         local UserInputService = game:GetService("UserInputService")
@@ -3118,19 +3120,17 @@ local function flyauraSetup(state)
         conectar(upV,"Up")
         conectar(downV,"Down")
         bajar.MouseButton1Click:Connect(function()
-            SPEED = math.clamp(SPEED - 0.5, FLY_STEP_MIN, FLY_STEP_MAX)
-            V_SPEED = math.clamp(V_SPEED - 0.5, FLY_STEP_MIN, FLY_STEP_MAX)
+            SPEED = math.clamp(SPEED * 0.5, 0.5, 64)
+            V_SPEED = math.clamp(V_SPEED * 0.5, 0.5, 64)
         end)
         subir.MouseButton1Click:Connect(function()
-            SPEED = math.clamp(SPEED + 0.5, FLY_STEP_MIN, FLY_STEP_MAX)
-            V_SPEED = math.clamp(V_SPEED + 0.5, FLY_STEP_MIN, FLY_STEP_MAX)
+            SPEED = math.clamp(SPEED * 2, 0.5, 64)
+            V_SPEED = math.clamp(V_SPEED * 2, 0.5, 64)
         end)
         if _G.FlyCon1 then _G.FlyCon1:Disconnect() end
         if _G.FlyCon2 then _G.FlyCon2:Disconnect() end
-        if _G.FlyCon3 then _G.FlyCon3:Disconnect() end
-        _G.FlyCon1 = RunService.RenderStepped:Connect(function(dt)
+        _G.FlyCon1 = RunService.RenderStepped:Connect(function()
             if not _G.CKO_FLYAURA_GUI or not _G.CKO_FLYAURA_GUI.Parent then return end
-            local k = math.min(dt, 0.05) * 60
             pad.Visible = true
             if not presionando then return end
             local char = lp.Character
@@ -3143,33 +3143,27 @@ local function flyauraSetup(state)
                 hum:ChangeState(Enum.HumanoidStateType.Flying)
                 hrp.AssemblyLinearVelocity = Vector3.new(hrp.AssemblyLinearVelocity.X * 0.1, 0, hrp.AssemblyLinearVelocity.Z * 0.1)
             end
+            noclipPared()
             local cam = workspace.CurrentCamera.CFrame
             local dir = Vector3.new(0,0,0)
             if mov.W then dir += Vector3.new(cam.LookVector.X,0,cam.LookVector.Z) end
             if mov.S then dir -= Vector3.new(cam.LookVector.X,0,cam.LookVector.Z) end
             if mov.A then dir -= Vector3.new(cam.RightVector.X,0,cam.RightVector.Z) end
             if mov.D then dir += Vector3.new(cam.RightVector.X,0,cam.RightVector.Z) end
-            if dir.Magnitude > 0 then hrp.CFrame = hrp.CFrame + dir.Unit * SPEED * k end
-            if mov.Up then hrp.CFrame = hrp.CFrame + Vector3.new(0, V_SPEED * k, 0) end
-            if mov.Down then hrp.CFrame = hrp.CFrame - Vector3.new(0, V_SPEED * k, 0) end
+            if dir.Magnitude > 0 then hrp.CFrame = hrp.CFrame + dir.Unit * SPEED end
+            if mov.Up then hrp.CFrame = hrp.CFrame + Vector3.new(0, V_SPEED, 0) end
+            if mov.Down then hrp.CFrame = hrp.CFrame - Vector3.new(0, V_SPEED, 0) end
         end)
         _G.FlyCon2 = RunService.Heartbeat:Connect(function()
             if not presionando then
                 local char = lp.Character
                 if char then
                     local hum = char:FindFirstChildOfClass("Humanoid")
-                    local hrp = char:FindFirstChild("HumanoidRootPart")
-                    if hum and hrp and dentroDePared() then
-                        hum:ChangeState(Enum.HumanoidStateType.Flying)
-                        hrp.AssemblyLinearVelocity = Vector3.zero
-                    elseif hum and hum:GetState() == Enum.HumanoidStateType.Flying then
+                    if hum and hum:GetState() == Enum.HumanoidStateType.Flying then
                         hum:ChangeState(Enum.HumanoidStateType.Running)
                     end
                 end
             end
-        end)
-        _G.FlyCon3 = RunService.Stepped:Connect(function()
-            if presionando or dentroDePared() then noclipPared() end
         end)
 end
 
@@ -3187,7 +3181,6 @@ Movimiento:Toggle({
             if old then old:Destroy() end
             if _G.FlyCon1 then _G.FlyCon1:Disconnect() _G.FlyCon1 = nil end
             if _G.FlyCon2 then _G.FlyCon2:Disconnect() _G.FlyCon2 = nil end
-            if _G.FlyCon3 then _G.FlyCon3:Disconnect() _G.FlyCon3 = nil end
             if lp.Character and lp.Character:FindFirstChildOfClass("Humanoid") then
                 lp.Character:FindFirstChildOfClass("Humanoid"):ChangeState(Enum.HumanoidStateType.GettingUp)
             end
@@ -3204,8 +3197,9 @@ Movimiento:Toggle({
         _G.CKO_FLYAURA_GUI = gui
         local SPEED = 2.0
         local V_SPEED = 2.5
-        local FLY_STEP_MIN = 0.5
-        local FLY_STEP_MAX = 8.0 -- UNCALIBRATED: highest per-frame step (at 60 fps) the server tolerates before rubber-banding; unknown until tested in the game
+        local ANTI_RETURN = true
+        local RETURN_DIST = 12 -- UNCALIBRATED: studs of unexplained position change per frame treated as a server pull-back; unknown for this game until tested
+        local lastPos, lastChar = nil, nil
         local mov = {W=false,A=false,S=false,D=false,Up=false,Down=false}
         local presionando = false
         local pad = Instance.new("Frame", gui)
@@ -3281,25 +3275,30 @@ Movimiento:Toggle({
             end
             return false
         end
-        local overlapParams = OverlapParams.new()
-        overlapParams.FilterType = Enum.RaycastFilterType.Exclude
-        local NOCLIP_SHRINK = 0.6 -- UNCALIBRATED: bounding box shrink in studs so standing on the floor does not count as inside a wall
-        local function dentroDePared()
-            local char = lp.Character
-            if not char then return false end
-            overlapParams.FilterDescendantsInstances = {char}
-            local cf, size = char:GetBoundingBox()
-            local box = Vector3.new(math.max(size.X - NOCLIP_SHRINK, 0.1), math.max(size.Y - NOCLIP_SHRINK, 0.1), math.max(size.Z - NOCLIP_SHRINK, 0.1))
-            for _, part in ipairs(workspace:GetPartBoundsInBox(cf, box, overlapParams)) do
-                if part.CanCollide then return true end
-            end
-            return false
-        end
+        local rayParams = RaycastParams.new()
+        rayParams.FilterType = Enum.RaycastFilterType.Exclude
+        rayParams.IgnoreWater = true
         local function noclipPared()
             local char = lp.Character
             if not char then return end
-            for _, part in ipairs(char:GetDescendants()) do
-                if part:IsA("BasePart") and part.CanCollide then part.CanCollide = false end
+            local hrp = char:FindFirstChild("HumanoidRootPart")
+            if not hrp then return end
+            rayParams.FilterDescendantsInstances = {char}
+            local dir = Vector3.new(0,0,0)
+            if mov.W then dir += workspace.CurrentCamera.CFrame.LookVector end
+            if mov.S then dir -= workspace.CurrentCamera.CFrame.LookVector end
+            if mov.A then dir -= workspace.CurrentCamera.CFrame.RightVector end
+            if mov.D then dir += workspace.CurrentCamera.CFrame.RightVector end
+            if mov.Up then dir += Vector3.new(0,1,0) end
+            if mov.Down then dir += Vector3.new(0,-1,0) end
+            if dir.Magnitude == 0 then return end
+            local ray = workspace:Raycast(hrp.Position, dir.Unit * 4, rayParams)
+            if ray and ray.Instance and ray.Instance.CanCollide then
+                local pared = ray.Instance
+                pared.CanCollide = false
+                task.delay(0.4, function()
+                    pcall(function() pared.CanCollide = true end)
+                end)
             end
         end
         local UserInputService = game:GetService("UserInputService")
@@ -3333,20 +3332,31 @@ Movimiento:Toggle({
         conectar(upV,"Up")
         conectar(downV,"Down")
         bajar.MouseButton1Click:Connect(function()
-            SPEED = math.clamp(SPEED - 0.5, FLY_STEP_MIN, FLY_STEP_MAX)
-            V_SPEED = math.clamp(V_SPEED - 0.5, FLY_STEP_MIN, FLY_STEP_MAX)
+            SPEED = math.clamp(SPEED * 0.5, 0.5, 64)
+            V_SPEED = math.clamp(V_SPEED * 0.5, 0.5, 64)
         end)
         subir.MouseButton1Click:Connect(function()
-            SPEED = math.clamp(SPEED + 0.5, FLY_STEP_MIN, FLY_STEP_MAX)
-            V_SPEED = math.clamp(V_SPEED + 0.5, FLY_STEP_MIN, FLY_STEP_MAX)
+            SPEED = math.clamp(SPEED * 2, 0.5, 64)
+            V_SPEED = math.clamp(V_SPEED * 2, 0.5, 64)
         end)
         if _G.FlyCon1 then _G.FlyCon1:Disconnect() end
         if _G.FlyCon2 then _G.FlyCon2:Disconnect() end
-        if _G.FlyCon3 then _G.FlyCon3:Disconnect() end
         _G.FlyCon1 = RunService.RenderStepped:Connect(function(dt)
             if not _G.CKO_FLYAURA_GUI or not _G.CKO_FLYAURA_GUI.Parent then return end
-            local k = math.min(dt, 0.05) * 60
             pad.Visible = true
+            if ANTI_RETURN then
+                local c0 = lp.Character
+                local r0 = c0 and c0:FindFirstChild("HumanoidRootPart")
+                if r0 and c0 == lastChar and lastPos then
+                    local tol = RETURN_DIST + r0.AssemblyLinearVelocity.Magnitude * dt
+                    if (r0.Position - lastPos).Magnitude > tol then
+                        r0.CFrame = CFrame.new(lastPos) * r0.CFrame.Rotation
+                        r0.AssemblyLinearVelocity = Vector3.zero
+                    end
+                end
+                lastChar = c0
+                lastPos = r0 and r0.Position or nil
+            end
             if not presionando then return end
             local char = lp.Character
             if not char then return end
@@ -3358,33 +3368,28 @@ Movimiento:Toggle({
                 hum:ChangeState(Enum.HumanoidStateType.Flying)
                 hrp.AssemblyLinearVelocity = Vector3.new(hrp.AssemblyLinearVelocity.X * 0.1, 0, hrp.AssemblyLinearVelocity.Z * 0.1)
             end
+            noclipPared()
             local cam = workspace.CurrentCamera.CFrame
             local dir = Vector3.new(0,0,0)
             if mov.W then dir += Vector3.new(cam.LookVector.X,0,cam.LookVector.Z) end
             if mov.S then dir -= Vector3.new(cam.LookVector.X,0,cam.LookVector.Z) end
             if mov.A then dir -= Vector3.new(cam.RightVector.X,0,cam.RightVector.Z) end
             if mov.D then dir += Vector3.new(cam.RightVector.X,0,cam.RightVector.Z) end
-            if dir.Magnitude > 0 then hrp.CFrame = hrp.CFrame + dir.Unit * SPEED * k end
-            if mov.Up then hrp.CFrame = hrp.CFrame + Vector3.new(0, V_SPEED * k, 0) end
-            if mov.Down then hrp.CFrame = hrp.CFrame - Vector3.new(0, V_SPEED * k, 0) end
+            if dir.Magnitude > 0 then hrp.CFrame = hrp.CFrame + dir.Unit * SPEED end
+            if mov.Up then hrp.CFrame = hrp.CFrame + Vector3.new(0, V_SPEED, 0) end
+            if mov.Down then hrp.CFrame = hrp.CFrame - Vector3.new(0, V_SPEED, 0) end
+            if ANTI_RETURN then lastPos = hrp.Position end
         end)
         _G.FlyCon2 = RunService.Heartbeat:Connect(function()
             if not presionando then
                 local char = lp.Character
                 if char then
                     local hum = char:FindFirstChildOfClass("Humanoid")
-                    local hrp = char:FindFirstChild("HumanoidRootPart")
-                    if hum and hrp and dentroDePared() then
-                        hum:ChangeState(Enum.HumanoidStateType.Flying)
-                        hrp.AssemblyLinearVelocity = Vector3.zero
-                    elseif hum and hum:GetState() == Enum.HumanoidStateType.Flying then
+                    if hum and hum:GetState() == Enum.HumanoidStateType.Flying then
                         hum:ChangeState(Enum.HumanoidStateType.Running)
                     end
                 end
             end
-        end)
-        _G.FlyCon3 = RunService.Stepped:Connect(function()
-            if presionando or dentroDePared() then noclipPared() end
         end)
     end
 })
@@ -3901,17 +3906,85 @@ Visuales:Section({ Title = "visuales", Icon = "eye", Opened = true })
 Visuales:Toggle({ Title = "ESP HIGHILGHT", Value = false, Callback = function(s) espEnabled = s detectInvisibleEsp = s if not s then for _, p in pairs(Players:GetPlayers()) do local h = espFolder:FindFirstChild(p.Name .. "CKOHUB") if h then h:Destroy() end if activeESPs[p] then if activeESPs[p].InvisTag then pcall(function() activeESPs[p].InvisTag:Destroy() end) end end activeESPs[p] = nil end end end })
 Visuales:Colorpicker({ Title = "COLOR DEL ESP", Default = Color3.fromRGB(0, 0, 0), Callback = function(c) espColor = c for _, v in pairs(activeESPs) do if v.Highlight then v.Highlight.FillColor = c v.Highlight.OutlineColor = Color3.new(math.min(1, c.R * 1.35 + 0.15), math.min(1, c.G * 1.35 + 0.15), math.min(1, c.B * 1.35 + 0.15)) v.Highlight.OutlineTransparency = 0 end end end })
 
--- ===== ESP EXTRA: nombre, líneas y caja (se dibujan con la misma ScreenGui del ESP existente) =====
+-- ===== ESP EXTRA: nombre, líneas, caja, esquinas, vida, esqueleto y distancia (se dibujan con la misma ScreenGui del ESP existente) =====
 do
     local nombreActivo, lineaActiva, cajaActiva = false, false, false
+    local esquinasActivo, vidaActiva, esqueletoActivo, distanciaActiva = false, false, false, false
+    local lineaDesdeCabeza = false
     local colorNombre = Color3.fromRGB(255, 255, 255)
     local colorLinea = Color3.fromRGB(255, 70, 70)
     local colorCaja = Color3.fromRGB(255, 70, 70)
+    local colorEsquinas = Color3.fromRGB(70, 210, 130)   -- color tomado a ojo del video
+    local colorEsqueleto = Color3.fromRGB(70, 210, 130)  -- color tomado a ojo del video
+    local COLOR_CONTORNO = Color3.fromRGB(20, 70, 40)    -- contorno oscuro de líneas y esquinas, a ojo del video
+    local COLOR_VIDA_LLENA = Color3.fromRGB(110, 230, 80)
+    local COLOR_VIDA_BAJA = Color3.fromRGB(255, 60, 60)
     local GROSOR_LINEA = 1.5
+    local GROSOR_ESQUINA, LARGO_ESQUINA = 1.5, 0.25     -- largo = fracción del lado menor de la caja (sin calibrar)
+    local ANCHO_VIDA, SEPARACION_VIDA = 3, 4            -- píxeles (sin calibrar)
     local ALTO_ARRIBA, ALTO_ABAJO, PROPORCION_CAJA = 2.9, 3.1, 0.6 -- studs sobre/bajo la raíz y ancho/alto de la caja (sin calibrar)
-    local objetos = {}   -- [jugador] = { box, stroke, nombre, linea }
-    local objetivos = {} -- [jugador] = { char, root }, se recalcula 5 veces por segundo
+    local PARES_R15 = {
+        { "Head", "UpperTorso" }, { "UpperTorso", "LowerTorso" },
+        { "UpperTorso", "LeftUpperArm" }, { "LeftUpperArm", "LeftLowerArm" }, { "LeftLowerArm", "LeftHand" },
+        { "UpperTorso", "RightUpperArm" }, { "RightUpperArm", "RightLowerArm" }, { "RightLowerArm", "RightHand" },
+        { "LowerTorso", "LeftUpperLeg" }, { "LeftUpperLeg", "LeftLowerLeg" }, { "LeftLowerLeg", "LeftFoot" },
+        { "LowerTorso", "RightUpperLeg" }, { "RightUpperLeg", "RightLowerLeg" }, { "RightLowerLeg", "RightFoot" },
+    }
+    local PARES_R6 = {
+        { "Head", "Torso" }, { "Torso", "Left Arm" }, { "Torso", "Right Arm" },
+        { "Torso", "Left Leg" }, { "Torso", "Right Leg" },
+    }
+    local objetos = {}   -- [jugador] = { box, stroke, nombre, linea, esquinas, vidaFondo, vidaRelleno, distancia, segmentos }
+    local objetivos = {} -- [jugador] = { char, root, hum }, se recalcula 5 veces por segundo
     local conexion, ultimoChequeo, enPartida = nil, 0, false
+
+    local function crearSegmento(color)
+        local f = Instance.new("Frame")
+        f.Name = _ST.tag("ESPSegExtra")
+        f.AnchorPoint = Vector2.new(0.5, 0.5)
+        f.BorderSizePixel = 0
+        f.BackgroundColor3 = color
+        f.Visible = false
+        local s = Instance.new("UIStroke")
+        s.Thickness = 1
+        s.Color = COLOR_CONTORNO
+        s.Parent = f
+        f.Parent = espFolder
+        return f
+    end
+
+    local function crearEsquina()
+        local f = Instance.new("Frame")
+        f.Name = _ST.tag("ESPEsquinaExtra")
+        f.BorderSizePixel = 0
+        f.BackgroundColor3 = colorEsquinas
+        f.Visible = false
+        local s = Instance.new("UIStroke")
+        s.Thickness = 1
+        s.Color = COLOR_CONTORNO
+        s.Parent = f
+        f.Parent = espFolder
+        return f
+    end
+
+    local function colocarSegmento(f, x1, y1, x2, y2, grosor)
+        local dx, dy = x2 - x1, y2 - y1
+        f.Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy), grosor)
+        f.Position = UDim2.fromOffset(x1 + dx * 0.5, y1 + dy * 0.5)
+        f.Rotation = math.deg(math.atan2(dy, dx))
+        f.Visible = true
+    end
+
+    local function asegurarLista(o, clave, n, fabrica)
+        local l = o[clave]
+        if not l then l = {} o[clave] = l end
+        for i = #l + 1, n do l[i] = fabrica() end
+        return l
+    end
+
+    local function ocultarLista(l)
+        if l then for i = 1, #l do l[i].Visible = false end end
+    end
 
     local function crear(p)
         local box = Instance.new("Frame")
@@ -3943,6 +4016,10 @@ do
         linea.BackgroundColor3 = colorLinea
         linea.Visible = false
         linea.Parent = espFolder
+        local lineaContorno = Instance.new("UIStroke")
+        lineaContorno.Thickness = 1
+        lineaContorno.Color = COLOR_CONTORNO
+        lineaContorno.Parent = linea
         objetos[p] = { box = box, stroke = stroke, nombre = nombre, linea = linea }
         return objetos[p]
     end
@@ -3951,12 +4028,22 @@ do
         o.box.Visible = false
         o.nombre.Visible = false
         o.linea.Visible = false
+        ocultarLista(o.esquinas)
+        ocultarLista(o.segmentos)
+        if o.vidaFondo then o.vidaFondo.Visible = false end
+        if o.distancia then o.distancia.Visible = false end
     end
 
     local function quitar(p)
         local o = objetos[p]
         if not o then return end
-        pcall(function() o.box:Destroy() o.nombre:Destroy() o.linea:Destroy() end)
+        pcall(function()
+            o.box:Destroy() o.nombre:Destroy() o.linea:Destroy()
+            if o.vidaFondo then o.vidaFondo:Destroy() end
+            if o.distancia then o.distancia:Destroy() end
+            if o.esquinas then for _, f in ipairs(o.esquinas) do f:Destroy() end end
+            if o.segmentos then for _, f in ipairs(o.segmentos) do f:Destroy() end end
+        end)
         objetos[p] = nil
     end
 
@@ -3981,12 +4068,75 @@ do
                 local root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head"))
                 if root and hum and hum.Health > 0 and serverDeadCharacters[char] ~= true then
                     local okValido, valido = pcall(esEnemigoValido, p)
-                    if okValido and valido then objetivos[p] = { char = char, root = root } end
+                    if okValido and valido then objetivos[p] = { char = char, root = root, hum = hum } end
                 end
             end
         end
         for p in pairs(objetos) do
             if not objetivos[p] then quitar(p) end
+        end
+    end
+
+    local function dibujarEsquinas(o, x, y, w, h)
+        local l = asegurarLista(o, "esquinas", 8, crearEsquina)
+        local t = GROSOR_ESQUINA
+        local L = math.max(4, math.min(w, h) * LARGO_ESQUINA)
+        local datos = {
+            { x, y, L, t },             { x, y, t, L },                       -- arriba izquierda
+            { x + w - L, y, L, t },     { x + w - t, y, t, L },               -- arriba derecha
+            { x, y + h - t, L, t },     { x, y + h - L, t, L },               -- abajo izquierda
+            { x + w - L, y + h - t, L, t }, { x + w - t, y + h - L, t, L },   -- abajo derecha
+        }
+        for i = 1, 8 do
+            local f, d = l[i], datos[i]
+            f.Position = UDim2.fromOffset(d[1], d[2])
+            f.Size = UDim2.fromOffset(d[3], d[4])
+            f.Visible = true
+        end
+    end
+
+    local function dibujarVida(o, x, y, h, hum)
+        if not o.vidaFondo then
+            local fondo = Instance.new("Frame")
+            fondo.Name = _ST.tag("ESPVidaExtra")
+            fondo.BorderSizePixel = 0
+            fondo.BackgroundColor3 = Color3.new(0, 0, 0)
+            fondo.BackgroundTransparency = 0.35
+            fondo.Visible = false
+            local s = Instance.new("UIStroke")
+            s.Thickness = 1
+            s.Color = COLOR_CONTORNO
+            s.Parent = fondo
+            local relleno = Instance.new("Frame")
+            relleno.Name = _ST.tag("ESPVidaRellenoExtra")
+            relleno.BorderSizePixel = 0
+            relleno.AnchorPoint = Vector2.new(0, 1)
+            relleno.Position = UDim2.new(0, 0, 1, 0)
+            relleno.Parent = fondo
+            fondo.Parent = espFolder
+            o.vidaFondo, o.vidaRelleno = fondo, relleno
+        end
+        local maxVida = hum.MaxHealth
+        local frac = (maxVida and maxVida > 0) and math.clamp(hum.Health / maxVida, 0, 1) or 0
+        o.vidaFondo.Position = UDim2.fromOffset(x - SEPARACION_VIDA - ANCHO_VIDA, y)
+        o.vidaFondo.Size = UDim2.fromOffset(ANCHO_VIDA, h)
+        o.vidaRelleno.Size = UDim2.new(1, 0, frac, 0)
+        o.vidaRelleno.BackgroundColor3 = COLOR_VIDA_BAJA:Lerp(COLOR_VIDA_LLENA, frac)
+        o.vidaFondo.Visible = true
+    end
+
+    local function dibujarEsqueleto(o, char, cam)
+        local pares = char:FindFirstChild("UpperTorso") and PARES_R15 or PARES_R6
+        local l = asegurarLista(o, "segmentos", #pares, function() return crearSegmento(colorEsqueleto) end)
+        ocultarLista(l)
+        for i, par in ipairs(pares) do
+            local a, b = char:FindFirstChild(par[1]), char:FindFirstChild(par[2])
+            if a and b and a:IsA("BasePart") and b:IsA("BasePart") then
+                local pa, pb = cam:WorldToViewportPoint(a.Position), cam:WorldToViewportPoint(b.Position)
+                if pa.Z > 0 and pb.Z > 0 then
+                    colocarSegmento(l[i], pa.X, pa.Y, pb.X, pb.Y, GROSOR_LINEA)
+                end
+            end
         end
     end
 
@@ -4000,10 +4150,20 @@ do
         local cam = workspace.CurrentCamera
         if not cam then return end
         local vista = cam.ViewportSize
+        -- origen de las líneas: cabeza de mi personaje (como en el video) o centro-abajo de la pantalla
+        local origenX, origenY = vista.X * 0.5, vista.Y
+        if lineaDesdeCabeza then
+            local miCabeza = LP.Character and LP.Character:FindFirstChild("Head")
+            if miCabeza then
+                local mp = cam:WorldToViewportPoint(miCabeza.Position)
+                if mp.Z > 0 then origenX, origenY = mp.X, mp.Y end
+            end
+        end
         for p, info in pairs(objetivos) do
             local o = objetos[p] or crear(p)
             local rootPos = info.root.Parent and info.root.Position
-            if not rootPos or (rootPos - cam.CFrame.Position).Magnitude > MAX_ESP_DISTANCE then
+            local distancia = rootPos and (rootPos - cam.CFrame.Position).Magnitude
+            if not rootPos or distancia > MAX_ESP_DISTANCE then
                 ocultar(o)
             else
                 local centro = cam:WorldToViewportPoint(rootPos)
@@ -4014,12 +4174,19 @@ do
                     local abajo = cam:WorldToViewportPoint(rootPos - Vector3.new(0, ALTO_ABAJO, 0))
                     local alto = math.abs(abajo.Y - arriba.Y)
                     local ancho = alto * PROPORCION_CAJA
+                    local x0 = centro.X - ancho * 0.5
 
                     o.box.Visible = cajaActiva
                     if cajaActiva then
-                        o.box.Position = UDim2.fromOffset(centro.X - ancho * 0.5, arriba.Y)
+                        o.box.Position = UDim2.fromOffset(x0, arriba.Y)
                         o.box.Size = UDim2.fromOffset(ancho, alto)
                     end
+
+                    if esquinasActivo then dibujarEsquinas(o, x0, arriba.Y, ancho, alto) else ocultarLista(o.esquinas) end
+
+                    if vidaActiva then dibujarVida(o, x0, arriba.Y, alto, info.hum) elseif o.vidaFondo then o.vidaFondo.Visible = false end
+
+                    if esqueletoActivo then dibujarEsqueleto(o, info.char, cam) else ocultarLista(o.segmentos) end
 
                     o.nombre.Visible = nombreActivo
                     if nombreActivo then
@@ -4027,13 +4194,35 @@ do
                         if o.nombre.Text ~= p.Name then o.nombre.Text = p.Name end
                     end
 
+                    if distanciaActiva then
+                        if not o.distancia then
+                            local d = Instance.new("TextLabel")
+                            d.Name = _ST.tag("ESPDistanciaExtra")
+                            d.BackgroundTransparency = 1
+                            d.AnchorPoint = Vector2.new(0.5, 0)
+                            d.Size = UDim2.fromOffset(100, 14)
+                            d.Font = Enum.Font.GothamBold
+                            d.TextSize = 11
+                            d.TextColor3 = colorNombre
+                            d.TextStrokeTransparency = 0.3
+                            d.Visible = false
+                            d.Parent = espFolder
+                            o.distancia = d
+                        end
+                        o.distancia.Position = UDim2.fromOffset(centro.X, abajo.Y + 2)
+                        o.distancia.Text = string.format("%dm", math.floor(distancia + 0.5))
+                        o.distancia.Visible = true
+                    elseif o.distancia then
+                        o.distancia.Visible = false
+                    end
+
                     o.linea.Visible = lineaActiva
                     if lineaActiva then
-                        local x1, y1 = vista.X * 0.5, vista.Y
-                        local dx, dy = centro.X - x1, abajo.Y - y1
+                        local destinoY = lineaDesdeCabeza and centro.Y or abajo.Y
+                        local dx, dy = centro.X - origenX, destinoY - origenY
                         local largo = math.sqrt(dx * dx + dy * dy)
                         o.linea.Size = UDim2.fromOffset(largo, GROSOR_LINEA)
-                        o.linea.Position = UDim2.fromOffset(x1 + dx * 0.5, y1 + dy * 0.5)
+                        o.linea.Position = UDim2.fromOffset(origenX + dx * 0.5, origenY + dy * 0.5)
                         o.linea.Rotation = math.deg(math.atan2(dy, dx))
                     end
                 end
@@ -4042,7 +4231,7 @@ do
     end
 
     local function revisarConexion()
-        local debeCorrer = nombreActivo or lineaActiva or cajaActiva
+        local debeCorrer = nombreActivo or lineaActiva or cajaActiva or esquinasActivo or vidaActiva or esqueletoActivo or distanciaActiva
         if debeCorrer and not conexion then
             ultimoChequeo = 0
             conexion = RunService.RenderStepped:Connect(function()
@@ -4069,13 +4258,21 @@ do
         Default = colorNombre,
         Callback = function(c)
             colorNombre = c
-            for _, o in pairs(objetos) do o.nombre.TextColor3 = c end
+            for _, o in pairs(objetos) do
+                o.nombre.TextColor3 = c
+                if o.distancia then o.distancia.TextColor3 = c end
+            end
         end,
     })
     Visuales:Toggle({
         Title = "ESP lineas",
         Value = false,
         Callback = function(v) lineaActiva = v == true revisarConexion() end,
+    })
+    Visuales:Toggle({
+        Title = "lineas desde mi cabeza",
+        Value = false,
+        Callback = function(v) lineaDesdeCabeza = v == true end,
     })
     Visuales:Colorpicker({
         Title = "color lineas esp",
@@ -4097,6 +4294,46 @@ do
             colorCaja = c
             for _, o in pairs(objetos) do o.stroke.Color = c end
         end,
+    })
+    Visuales:Toggle({
+        Title = "ESP Box esquinas",
+        Value = false,
+        Callback = function(v) esquinasActivo = v == true revisarConexion() end,
+    })
+    Visuales:Colorpicker({
+        Title = "color esquinas esp",
+        Default = colorEsquinas,
+        Callback = function(c)
+            colorEsquinas = c
+            for _, o in pairs(objetos) do
+                if o.esquinas then for _, f in ipairs(o.esquinas) do f.BackgroundColor3 = c end end
+            end
+        end,
+    })
+    Visuales:Toggle({
+        Title = "ESP vida",
+        Value = false,
+        Callback = function(v) vidaActiva = v == true revisarConexion() end,
+    })
+    Visuales:Toggle({
+        Title = "ESP esqueleto",
+        Value = false,
+        Callback = function(v) esqueletoActivo = v == true revisarConexion() end,
+    })
+    Visuales:Colorpicker({
+        Title = "color esqueleto esp",
+        Default = colorEsqueleto,
+        Callback = function(c)
+            colorEsqueleto = c
+            for _, o in pairs(objetos) do
+                if o.segmentos then for _, f in ipairs(o.segmentos) do f.BackgroundColor3 = c end end
+            end
+        end,
+    })
+    Visuales:Toggle({
+        Title = "ESP distancia",
+        Value = false,
+        Callback = function(v) distanciaActiva = v == true revisarConexion() end,
     })
 end
 task.spawn(function()
