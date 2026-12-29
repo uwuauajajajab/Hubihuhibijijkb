@@ -3287,10 +3287,6 @@ Movimiento:Toggle({
         _G.CKO_FLYAURA_GUI = gui
         local SPEED = 2.0
         local V_SPEED = 2.5
-        local ANTI_RETURN = true
-        local RETURN_DIST = 12 -- UNCALIBRATED: studs de caída inexplicada en un frame que se toma como jalón del servidor; desconocido para este juego hasta probarlo
-        local RETURN_WINDOW = 0.5 -- segundos después de la última subida durante los que se vigila el jalón
-        local lastPos, lastChar, ultimoSubir = nil, nil, -1
         ALTURA.instalarHooks()
         local mov = {W=false,A=false,S=false,D=false,Up=false,Down=false}
         local presionando = false
@@ -3436,19 +3432,6 @@ Movimiento:Toggle({
         _G.FlyCon1 = RunService.RenderStepped:Connect(function(dt)
             if not _G.CKO_FLYAURA_GUI or not _G.CKO_FLYAURA_GUI.Parent then return end
             pad.Visible = true
-            if ANTI_RETURN then
-                -- solo vigila el jalón hacia abajo justo después de subir; el resto del vuelo no se toca
-                local c0 = lp.Character
-                local r0 = c0 and c0:FindFirstChild("HumanoidRootPart")
-                if r0 and c0 == lastChar and lastPos and os.clock() - ultimoSubir < RETURN_WINDOW then
-                    local caidaNormal = math.max(0, -r0.AssemblyLinearVelocity.Y) * dt
-                    if lastPos.Y - r0.Position.Y > RETURN_DIST + caidaNormal then
-                        r0.CFrame = CFrame.new(lastPos) * r0.CFrame.Rotation
-                    end
-                end
-                lastChar = c0
-                lastPos = r0 and r0.Position or nil
-            end
             if not presionando then return end
             local char = lp.Character
             if not char then return end
@@ -3467,18 +3450,18 @@ Movimiento:Toggle({
             if mov.S then dir -= Vector3.new(cam.LookVector.X,0,cam.LookVector.Z) end
             if mov.A then dir -= Vector3.new(cam.RightVector.X,0,cam.RightVector.Z) end
             if mov.D then dir += Vector3.new(cam.RightVector.X,0,cam.RightVector.Z) end
-            if dir.Magnitude > 0 then hrp.CFrame = hrp.CFrame + dir.Unit * SPEED end
-            if mov.Up then
-                hrp.CFrame = hrp.CFrame + Vector3.new(0, V_SPEED, 0)
-                ultimoSubir = os.clock()
+            -- se mueve por velocidad, no por CFrame: sin saltos de posición (teleports) que el juego pueda detectar.
+            -- SPEED y V_SPEED eran studs por frame; PASOS_POR_SEG los convierte a studs por segundo (equivale a 60 fps).
+            local PASOS_POR_SEG = 60
+            local vel = Vector3.zero
+            if dir.Magnitude > 0 then vel = vel + dir.Unit * SPEED * PASOS_POR_SEG end
+            if mov.Up and not (ALTURA.activo and hrp.Position.Y + V_SPEED > ALTURA.maxY) then
+                vel = vel + Vector3.new(0, V_SPEED * PASOS_POR_SEG, 0)
             end
-            if mov.Down then hrp.CFrame = hrp.CFrame - Vector3.new(0, V_SPEED, 0) end
-            if ALTURA.activo and hrp.Position.Y > ALTURA.maxY then
-                hrp.CFrame = hrp.CFrame - Vector3.new(0, hrp.Position.Y - ALTURA.maxY, 0)
-            end
+            if mov.Down then vel = vel - Vector3.new(0, V_SPEED * PASOS_POR_SEG, 0) end
+            hrp.AssemblyLinearVelocity = vel
             ALTURA.ultimaY, ALTURA.t = hrp.Position.Y, os.clock()
             ALTURA.sano = hum.Health >= hum.MaxHealth * 0.99
-            if ANTI_RETURN then lastPos = hrp.Position end
         end)
         _G.FlyCon2 = RunService.Heartbeat:Connect(function()
             if not presionando then
