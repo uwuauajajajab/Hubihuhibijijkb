@@ -1,11 +1,3 @@
--- intro (video incluido en el script remoto): se descarga en segundo plano y no frena la carga del hub
-task.spawn(function()
-    local ok, err = pcall(function()
-        loadstring(game:HttpGet("https://raw.githubusercontent.com/uwuauajajajab/Intro/refs/heads/main/Intro"))()
-    end)
-    if not ok then warn("CKO HUB intro: " .. tostring(err)) end
-end)
-
 local _version = "1.6.66"
 local _ST = { http = game:GetService("HttpService"), roots = {}, seen = {}, tags = {}, own = {} }
 do
