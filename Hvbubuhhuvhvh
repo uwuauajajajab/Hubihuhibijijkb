@@ -3288,8 +3288,9 @@ Movimiento:Toggle({
         local SPEED = 2.0
         local V_SPEED = 2.5
         local ANTI_RETURN = true
-        local RETURN_DIST = 12 -- UNCALIBRATED: studs of unexplained position change per frame treated as a server pull-back; unknown for this game until tested
-        local lastPos, lastChar = nil, nil
+        local RETURN_DIST = 12 -- UNCALIBRATED: studs de caída inexplicada en un frame que se toma como jalón del servidor; desconocido para este juego hasta probarlo
+        local RETURN_WINDOW = 0.5 -- segundos después de la última subida durante los que se vigila el jalón
+        local lastPos, lastChar, ultimoSubir = nil, nil, -1
         ALTURA.instalarHooks()
         local mov = {W=false,A=false,S=false,D=false,Up=false,Down=false}
         local presionando = false
@@ -3436,13 +3437,13 @@ Movimiento:Toggle({
             if not _G.CKO_FLYAURA_GUI or not _G.CKO_FLYAURA_GUI.Parent then return end
             pad.Visible = true
             if ANTI_RETURN then
+                -- solo vigila el jalón hacia abajo justo después de subir; el resto del vuelo no se toca
                 local c0 = lp.Character
                 local r0 = c0 and c0:FindFirstChild("HumanoidRootPart")
-                if r0 and c0 == lastChar and lastPos then
-                    local tol = RETURN_DIST + r0.AssemblyLinearVelocity.Magnitude * dt
-                    if (r0.Position - lastPos).Magnitude > tol then
+                if r0 and c0 == lastChar and lastPos and os.clock() - ultimoSubir < RETURN_WINDOW then
+                    local caidaNormal = math.max(0, -r0.AssemblyLinearVelocity.Y) * dt
+                    if lastPos.Y - r0.Position.Y > RETURN_DIST + caidaNormal then
                         r0.CFrame = CFrame.new(lastPos) * r0.CFrame.Rotation
-                        r0.AssemblyLinearVelocity = Vector3.zero
                     end
                 end
                 lastChar = c0
@@ -3467,7 +3468,10 @@ Movimiento:Toggle({
             if mov.A then dir -= Vector3.new(cam.RightVector.X,0,cam.RightVector.Z) end
             if mov.D then dir += Vector3.new(cam.RightVector.X,0,cam.RightVector.Z) end
             if dir.Magnitude > 0 then hrp.CFrame = hrp.CFrame + dir.Unit * SPEED end
-            if mov.Up then hrp.CFrame = hrp.CFrame + Vector3.new(0, V_SPEED, 0) end
+            if mov.Up then
+                hrp.CFrame = hrp.CFrame + Vector3.new(0, V_SPEED, 0)
+                ultimoSubir = os.clock()
+            end
             if mov.Down then hrp.CFrame = hrp.CFrame - Vector3.new(0, V_SPEED, 0) end
             if ALTURA.activo and hrp.Position.Y > ALTURA.maxY then
                 hrp.CFrame = hrp.CFrame - Vector3.new(0, hrp.Position.Y - ALTURA.maxY, 0)
