@@ -2961,6 +2961,94 @@ do
             end
         end
     })
+-- Límite de altura compartido por fly y flyaura. El juego reinicia al personaje si sube demasiado:
+-- el límite se aprende solo del primer reinicio y se guarda en CKOHUB/altura.txt.
+local ALTURA = {
+    activo = false,
+    maxY = 500,       -- UNCALIBRATED: Y absoluta máxima en studs; la Y real del reinicio es desconocida hasta que ocurra el primero
+    aprender = true,
+    margen = 15,      -- UNCALIBRATED: studs por debajo de la Y del reinicio
+    ultimaY = nil,    -- última Y puesta por fly o flyaura
+    t = 0,            -- os.clock() de ese momento
+    sano = false,     -- vida casi completa en ese momento (distingue un reinicio instantáneo de una muerte por daño)
+    bloqueados = 0,
+    hookInstalado = false,
+    archivo = "CKOHUB/altura.txt",
+}
+function ALTURA.limitar(y)
+    if ALTURA.activo and y > ALTURA.maxY then return ALTURA.maxY end
+    return y
+end
+function ALTURA.volando()
+    return os.clock() - ALTURA.t < 0.5
+end
+function ALTURA.avisar(texto)
+    pcall(function()
+        game:GetService("StarterGui"):SetCore("SendNotification", { Title = "CKO HUB", Text = texto, Duration = 8 })
+    end)
+end
+function ALTURA.guardar()
+    if type(writefile) ~= "function" then return end
+    pcall(function()
+        if type(makefolder) == "function" and type(isfolder) == "function" and not isfolder("CKOHUB") then makefolder("CKOHUB") end
+        writefile(ALTURA.archivo, (ALTURA.activo and "1" or "0") .. "|" .. tostring(ALTURA.maxY))
+    end)
+end
+pcall(function()
+    if type(isfile) == "function" and type(readfile) == "function" and isfile(ALTURA.archivo) then
+        local a, y = readfile(ALTURA.archivo):match("^([01])|(-?[%d%.]+)$")
+        if a and tonumber(y) then ALTURA.activo, ALTURA.maxY = a == "1", tonumber(y) end
+    end
+end)
+-- Intento de bloquear reinicios hechos DESDE EL CLIENTE mientras vuelas (BreakJoints, ChangeState Dead, Health <= 0).
+-- Un reinicio hecho por el servidor no se puede bloquear desde aquí. Se instala la primera vez que prendes fly o flyaura.
+function ALTURA.instalarHooks()
+    if ALTURA.hookInstalado then return end
+    ALTURA.hookInstalado = true
+    pcall(function()
+        if not (hookmetamethod and getnamecallmethod and checkcaller) then return end
+        local lp = game:GetService("Players").LocalPlayer
+        local viejoNamecall
+        viejoNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+            local metodo = getnamecallmethod()
+            if ALTURA.volando() and not checkcaller() then
+                if metodo == "BreakJoints" and self == lp.Character then
+                    ALTURA.bloqueados = ALTURA.bloqueados + 1
+                    return
+                elseif metodo == "ChangeState" and typeof(self) == "Instance" and self.ClassName == "Humanoid"
+                    and self.Parent == lp.Character and (...) == Enum.HumanoidStateType.Dead then
+                    ALTURA.bloqueados = ALTURA.bloqueados + 1
+                    return
+                end
+            end
+            return viejoNamecall(self, ...)
+        end)
+        local viejoNewindex
+        viejoNewindex = hookmetamethod(game, "__newindex", function(self, clave, valor)
+            if clave == "Health" and type(valor) == "number" and valor <= 0 and ALTURA.volando() and not checkcaller()
+                and typeof(self) == "Instance" and self.ClassName == "Humanoid" and self.Parent == lp.Character then
+                ALTURA.bloqueados = ALTURA.bloqueados + 1
+                return
+            end
+            return viejoNewindex(self, clave, valor)
+        end)
+    end)
+end
+game:GetService("Players").LocalPlayer.CharacterRemoving:Connect(function()
+    if not (ALTURA.ultimaY and os.clock() - ALTURA.t < 1.5) then return end
+    local y = math.floor(ALTURA.ultimaY + 0.5)
+    ALTURA.ultimaY = nil
+    if ALTURA.aprender and ALTURA.sano then
+        ALTURA.maxY = y - ALTURA.margen
+        ALTURA.activo = true
+        ALTURA.guardar()
+        if ALTURA.toggleObj and ALTURA.toggleObj.Set then pcall(function() ALTURA.toggleObj:Set(true) end) end
+        if ALTURA.sliderObj and ALTURA.sliderObj.Set then pcall(function() ALTURA.sliderObj:Set(ALTURA.maxY) end) end
+        ALTURA.avisar("Reinicio volando en Y " .. y .. ". Límite de altura puesto en " .. ALTURA.maxY .. " y guardado.")
+    else
+        ALTURA.avisar("Reinicio mientras volabas (Y " .. y .. "). No ajusté el límite: tenías la vida baja o el aprendizaje está apagado.")
+    end
+end)
 local function flyauraSetup(state)
         local Players = game:GetService("Players")
         local RunService = game:GetService("RunService")
@@ -3200,6 +3288,7 @@ Movimiento:Toggle({
         local ANTI_RETURN = true
         local RETURN_DIST = 12 -- UNCALIBRATED: studs of unexplained position change per frame treated as a server pull-back; unknown for this game until tested
         local lastPos, lastChar = nil, nil
+        ALTURA.instalarHooks()
         local mov = {W=false,A=false,S=false,D=false,Up=false,Down=false}
         local presionando = false
         local pad = Instance.new("Frame", gui)
@@ -3378,6 +3467,11 @@ Movimiento:Toggle({
             if dir.Magnitude > 0 then hrp.CFrame = hrp.CFrame + dir.Unit * SPEED end
             if mov.Up then hrp.CFrame = hrp.CFrame + Vector3.new(0, V_SPEED, 0) end
             if mov.Down then hrp.CFrame = hrp.CFrame - Vector3.new(0, V_SPEED, 0) end
+            if ALTURA.activo and hrp.Position.Y > ALTURA.maxY then
+                hrp.CFrame = hrp.CFrame - Vector3.new(0, hrp.Position.Y - ALTURA.maxY, 0)
+            end
+            ALTURA.ultimaY, ALTURA.t = hrp.Position.Y, os.clock()
+            ALTURA.sano = hum.Health >= hum.MaxHealth * 0.99
             if ANTI_RETURN then lastPos = hrp.Position end
         end)
         _G.FlyCon2 = RunService.Heartbeat:Connect(function()
@@ -3496,6 +3590,9 @@ do
         if fly.up or (not typing and UserInputService:IsKeyDown(Enum.KeyCode.E)) then dir += Vector3.yAxis end
         if fly.down or (not typing and UserInputService:IsKeyDown(Enum.KeyCode.Q)) then dir -= Vector3.yAxis end
         if dir.Magnitude > 0 then fly.pos += dir.Unit * flySpeed * dt end
+        fly.pos = Vector3.new(fly.pos.X, ALTURA.limitar(fly.pos.Y), fly.pos.Z)
+        ALTURA.ultimaY, ALTURA.t = fly.pos.Y, os.clock()
+        ALTURA.sano = hum.Health >= hum.MaxHealth * 0.99
         root.AssemblyLinearVelocity = Vector3.zero
         root.AssemblyAngularVelocity = Vector3.zero
         root.CFrame = CFrame.lookAt(fly.pos, fly.pos + fly.flat)
@@ -3510,6 +3607,7 @@ do
 
     local function flyStart()
         if flyEnabled then return end
+        ALTURA.instalarHooks()
         flyWanted, flyEnabled = true, true
         fly.pos = nil
         upBtn.Visible = UserInputService.TouchEnabled
@@ -3675,6 +3773,21 @@ do
         Title = "velocidad fly",
         Value = { Min = 50, Max = 300, Default = 100 },
         Callback = function(v) flySpeed = v end
+    })
+    ALTURA.toggleObj = Movimiento:Toggle({
+        Title = "limitar altura (fly y flyaura)",
+        Default = ALTURA.activo,
+        Callback = function(v) ALTURA.activo = v == true ALTURA.guardar() end
+    })
+    ALTURA.sliderObj = Movimiento:Slider({
+        Title = "altura máx (Y)",
+        Value = { Min = -500, Max = 5000, Default = math.clamp(ALTURA.maxY, -500, 5000) },
+        Callback = function(v) ALTURA.maxY = v ALTURA.guardar() end
+    })
+    Movimiento:Toggle({
+        Title = "aprender límite al reiniciar",
+        Default = true,
+        Callback = function(v) ALTURA.aprender = v == true end
     })
     UserInputService.InputBegan:Connect(function(input, processed)
         if processed or input.KeyCode ~= Enum.KeyCode.F then return end
