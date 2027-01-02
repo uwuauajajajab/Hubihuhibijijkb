@@ -40,96 +40,6 @@ function _ST.tag(key)
     end
     return t
 end
--- Límite de altura de fly y flyaura. El juego reinicia al personaje si sube demasiado:
--- el límite se aprende solo del primer reinicio y se guarda en CKOHUB/altura.txt.
-local ALTURA = {
-    activo = false,
-    maxY = 500,       -- UNCALIBRATED: Y absoluta máxima en studs; la Y real del reinicio es desconocida hasta que ocurra el primero
-    aprender = true,
-    margen = 15,      -- UNCALIBRATED: studs por debajo de la Y del reinicio
-    ultimaY = nil,    -- última Y puesta por el fly
-    t = 0,            -- os.clock() de ese momento
-    sano = false,     -- vida casi completa en ese momento (distingue un reinicio instantáneo de una muerte por daño)
-    antiRegreso = true, -- flyaura: teletransporta de vuelta si te jalan hacia abajo justo después de subir
-    bloqueados = 0,
-    hookInstalado = false,
-    archivo = "CKOHUB/altura.txt",
-}
-function ALTURA.limitar(y)
-    if ALTURA.activo and y > ALTURA.maxY then return ALTURA.maxY end
-    return y
-end
-function ALTURA.volando()
-    return os.clock() - ALTURA.t < 0.5
-end
-function ALTURA.avisar(texto)
-    pcall(function()
-        game:GetService("StarterGui"):SetCore("SendNotification", { Title = "CKO HUB", Text = texto, Duration = 8 })
-    end)
-end
-function ALTURA.guardar()
-    if type(writefile) ~= "function" then return end
-    pcall(function()
-        if type(makefolder) == "function" and type(isfolder) == "function" and not isfolder("CKOHUB") then makefolder("CKOHUB") end
-        writefile(ALTURA.archivo, (ALTURA.activo and "1" or "0") .. "|" .. tostring(ALTURA.maxY))
-    end)
-end
-pcall(function()
-    if type(isfile) == "function" and type(readfile) == "function" and isfile(ALTURA.archivo) then
-        local a, y = readfile(ALTURA.archivo):match("^([01])|(-?[%d%.]+)$")
-        if a and tonumber(y) then ALTURA.activo, ALTURA.maxY = a == "1", tonumber(y) end
-    end
-end)
--- Intento de bloquear reinicios hechos DESDE EL CLIENTE mientras vuelas (BreakJoints, ChangeState Dead, Health <= 0).
--- Un reinicio hecho por el servidor no se puede bloquear desde aquí. Se instala la primera vez que prendes el fly.
-function ALTURA.instalarHooks()
-    if ALTURA.hookInstalado then return end
-    ALTURA.hookInstalado = true
-    pcall(function()
-        if not (hookmetamethod and getnamecallmethod and checkcaller) then return end
-        local lp = game:GetService("Players").LocalPlayer
-        local viejoNamecall
-        viejoNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-            local metodo = getnamecallmethod()
-            if ALTURA.volando() and not checkcaller() then
-                if metodo == "BreakJoints" and self == lp.Character then
-                    ALTURA.bloqueados = ALTURA.bloqueados + 1
-                    return
-                elseif metodo == "ChangeState" and typeof(self) == "Instance" and self.ClassName == "Humanoid"
-                    and self.Parent == lp.Character and (...) == Enum.HumanoidStateType.Dead then
-                    ALTURA.bloqueados = ALTURA.bloqueados + 1
-                    return
-                end
-            end
-            return viejoNamecall(self, ...)
-        end)
-        local viejoNewindex
-        viejoNewindex = hookmetamethod(game, "__newindex", function(self, clave, valor)
-            if clave == "Health" and type(valor) == "number" and valor <= 0 and ALTURA.volando() and not checkcaller()
-                and typeof(self) == "Instance" and self.ClassName == "Humanoid" and self.Parent == lp.Character then
-                ALTURA.bloqueados = ALTURA.bloqueados + 1
-                return
-            end
-            return viejoNewindex(self, clave, valor)
-        end)
-    end)
-end
-game:GetService("Players").LocalPlayer.CharacterRemoving:Connect(function()
-    if not (ALTURA.ultimaY and os.clock() - ALTURA.t < 1.5) then return end
-    local y = math.floor(ALTURA.ultimaY + 0.5)
-    ALTURA.ultimaY = nil
-    if ALTURA.aprender and ALTURA.sano then
-        ALTURA.maxY = y - ALTURA.margen
-        ALTURA.activo = true
-        ALTURA.guardar()
-        if ALTURA.toggleObj and ALTURA.toggleObj.Set then pcall(function() ALTURA.toggleObj:Set(true) end) end
-        if ALTURA.sliderObj and ALTURA.sliderObj.Set then pcall(function() ALTURA.sliderObj:Set(ALTURA.maxY) end) end
-        ALTURA.avisar("Reinicio volando en Y " .. y .. ". Límite de altura puesto en " .. ALTURA.maxY .. " y guardado.")
-    else
-        ALTURA.avisar("Reinicio mientras volabas (Y " .. y .. "). No ajusté el límite: tenías la vida baja o el aprendizaje está apagado.")
-    end
-end)
-
 local XYR_URL = "https://raw.githubusercontent.com/nexvyrr/interface/refs/heads/main/xyr.lua"
 local CKOHUB_UI = loadstring(game:HttpGet(XYR_URL))()
 local CKOHUB = CKOHUB_UI:CreateWindow({
@@ -1583,7 +1493,7 @@ do
         function KillAll:GetFloorY(targetRoot)
             local hum = targetRoot.Parent and targetRoot.Parent:FindFirstChildOfClass("Humanoid")
             local hip = hum and tonumber(hum.HipHeight) or 2
-            return targetRoot.Position.Y - hip - targetRoot.Size.Y / 2
+            return targetRoot.Position.Y - hip - math.min(targetRoot.Size.Y, 2) / 2
         end
         function KillAll:GetPlatformFloorY(targetRoot)
             if not targetRoot then
@@ -1595,7 +1505,11 @@ do
             end
             local params = RaycastParams.new()
             params.FilterType = Enum.RaycastFilterType.Exclude
-            params.FilterDescendantsInstances = { player.Character, targetRoot.Parent }
+            local filtro = { player.Character, targetRoot.Parent }
+            for _, otro in ipairs(game:GetService("Players"):GetPlayers()) do
+                if otro.Character then filtro[#filtro + 1] = otro.Character end
+            end
+            params.FilterDescendantsInstances = filtro
             local origin = targetRoot.Position + Vector3.new(0, 3, 0)
             local result = workspace:Raycast(origin, Vector3.new(0, -500, 0), params)
             self.floorCheckTime = now
@@ -2319,7 +2233,11 @@ do
             if myRoot then
                 local params = RaycastParams.new()
                 params.FilterType = Enum.RaycastFilterType.Exclude
-                params.FilterDescendantsInstances = { player.Character }
+                local filtro = { player.Character }
+                for _, otro in ipairs(game:GetService("Players"):GetPlayers()) do
+                    if otro.Character then filtro[#filtro + 1] = otro.Character end
+                end
+                params.FilterDescendantsInstances = filtro
                 local origin = myRoot.Position + Vector3.new(0, 5, 0)
                 local result = workspace:Raycast(origin, Vector3.new(0, -500, 0), params)
                 if result then
@@ -3053,238 +2971,6 @@ do
         end
     })
 
-Movimiento:Toggle({
-    Title = "flyaura (sólo mobile)",
-    Default = false,
-    Callback = function(state)
-        local Players = game:GetService("Players")
-        local RunService = game:GetService("RunService")
-        local lp = Players.LocalPlayer
-        local PlayerGui = _ST.container()
-        if not state then
-            if _G.CKO_FLYAURA_GUI then pcall(function() _G.CKO_FLYAURA_GUI:Destroy() end) _G.CKO_FLYAURA_GUI = nil end
-            local old = PlayerGui:FindFirstChild(_ST.tag("CKOHUB_FLYSPEED"))
-            if old then old:Destroy() end
-            if _G.FlyCon1 then _G.FlyCon1:Disconnect() _G.FlyCon1 = nil end
-            if _G.FlyCon2 then _G.FlyCon2:Disconnect() _G.FlyCon2 = nil end
-            if lp.Character and lp.Character:FindFirstChildOfClass("Humanoid") then
-                lp.Character:FindFirstChildOfClass("Humanoid"):ChangeState(Enum.HumanoidStateType.GettingUp)
-            end
-            return
-        end
-        if _G.CKO_FLYAURA_GUI then pcall(function() _G.CKO_FLYAURA_GUI:Destroy() end) _G.CKO_FLYAURA_GUI = nil end
-        if PlayerGui:FindFirstChild(_ST.tag("CKOHUB_FLYSPEED")) then
-            PlayerGui:FindFirstChild(_ST.tag("CKOHUB_FLYSPEED")):Destroy()
-        end
-        local gui = Instance.new("ScreenGui")
-        gui.Name = _ST.tag("CKOHUB_FLYSPEED")
-        gui.ResetOnSpawn = false
-        gui.Parent = PlayerGui
-        _G.CKO_FLYAURA_GUI = gui
-        local SPEED = 2.0
-        local V_SPEED = 2.5
-        ALTURA.instalarHooks()
-        local RETURN_DIST = 12 -- UNCALIBRATED: studs de caída inexplicada en un frame que se toma como jalón del servidor; desconocido para este juego hasta probarlo
-        local RETURN_WINDOW = 0.5 -- segundos después de la última subida durante los que se vigila el jalón
-        local lastPos, lastChar, ultimoSubir = nil, nil, -1
-        local mov = {W=false,A=false,S=false,D=false,Up=false,Down=false}
-        local presionando = false
-        local pad = Instance.new("Frame", gui)
-        pad.Name = _ST.tag("CKOHUB_FLYSPEED")
-        pad.Size = UDim2.fromOffset(128,185)
-        pad.AnchorPoint = Vector2.new(0.5,0.5)
-        pad.Position = UDim2.fromScale(0.5,0.65)
-        pad.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-        pad.BackgroundTransparency = 0.45
-        Instance.new("UICorner", pad).CornerRadius = UDim.new(0,16)
-        local padBg = Instance.new("ImageLabel", pad)
-        padBg.Name = "FlyBg"
-        padBg.Size = UDim2.fromScale(1, 1)
-        padBg.Position = UDim2.fromScale(0, 0)
-        padBg.BackgroundTransparency = 1
-        padBg.Image = "rbxthumb://type=Asset&id=1051637410&w=420&h=420"
-        padBg.ScaleType = Enum.ScaleType.Crop
-        padBg.ZIndex = 0
-        padBg.ImageTransparency = 0.25
-        Instance.new("UICorner", padBg).CornerRadius = UDim.new(0,16)
-        local stroke = Instance.new("UIStroke", pad)
-        stroke.Color = Color3.fromRGB(0, 0, 0)
-        stroke.Thickness = 2
-        pad.Active = true
-        pad.Draggable = true
-        local function crearAzul(pos, txt, sx, sy, name)
-            local b = Instance.new("TextButton", pad)
-            b.Name = name
-            b.Size = UDim2.fromOffset(sx or 30, sy or 30)
-            b.Position = pos
-            b.Text = txt
-            b.TextScaled = false
-            b.TextSize = 18
-            b.Font = Enum.Font.Gotham
-            b.TextColor3 = Color3.fromRGB(0, 0, 0)
-            b.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-            b.BackgroundTransparency = 0
-            b.AutoButtonColor = false
-            b.ZIndex = 2
-            Instance.new("UICorner", b).CornerRadius = UDim.new(0,8)
-            local bs = Instance.new("UIStroke", b)
-            bs.Color = Color3.fromRGB(0, 0, 0)
-            bs.Thickness = 1
-            local grad = Instance.new("UIGradient", b)
-            grad.Color = ColorSequence.new(Color3.fromRGB(255, 255, 255), Color3.fromRGB(245, 245, 245))
-            grad.Rotation = 90
-            return b
-        end
-
-        local up = crearAzul(UDim2.fromOffset(49,8), "↑", 30, 30, "CKOHUB")      -- adelante
-        local left = crearAzul(UDim2.fromOffset(10,42), "←", 30, 30, "CKOHUB")   -- izquierda
-        local right = crearAzul(UDim2.fromOffset(88,42), "→", 30, 30, "CKOHUB")  -- derecha
-        local down = crearAzul(UDim2.fromOffset(49,76), "↓", 30, 30, "CKOHUB")    -- atrás
-        local upV = crearAzul(UDim2.fromOffset(10,110), "▲", 30, 30, "CKOHUB")   -- subir
-        local downV = crearAzul(UDim2.fromOffset(88,110), "▼", 30, 30, "CKOHUB") -- bajar
-        local bajar = crearAzul(UDim2.fromOffset(6,148), "-", 54, 28, "CKOHUB")
-        local subir = crearAzul(UDim2.fromOffset(68,148), "+", 54, 28, "CKOHUB")
-        bajar.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-        subir.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-        local function estaEnPartida()
-            local rs = game:GetService("ReplicatedStorage")
-            if rs:FindFirstChild("GameInProgress") or rs:FindFirstChild("InGame") then
-                local v = rs:FindFirstChild("GameInProgress") or rs:FindFirstChild("InGame")
-                if v and v:IsA("BoolValue") then
-                    return v.Value
-                end
-            end
-            local char = lp.Character
-            if char and char:FindFirstChild("HumanoidRootPart") then
-                if (char.HumanoidRootPart.Position - Vector3.new(0,10,0)).Magnitude > 150 then
-                    return true
-                end
-            end
-            return false
-        end
-        local rayParams = RaycastParams.new()
-        rayParams.FilterType = Enum.RaycastFilterType.Exclude
-        rayParams.IgnoreWater = true
-        local function noclipPared()
-            local char = lp.Character
-            if not char then return end
-            local hrp = char:FindFirstChild("HumanoidRootPart")
-            if not hrp then return end
-            rayParams.FilterDescendantsInstances = {char}
-            local dir = Vector3.new(0,0,0)
-            if mov.W then dir += workspace.CurrentCamera.CFrame.LookVector end
-            if mov.S then dir -= workspace.CurrentCamera.CFrame.LookVector end
-            if mov.A then dir -= workspace.CurrentCamera.CFrame.RightVector end
-            if mov.D then dir += workspace.CurrentCamera.CFrame.RightVector end
-            if mov.Up then dir += Vector3.new(0,1,0) end
-            if mov.Down then dir += Vector3.new(0,-1,0) end
-            if dir.Magnitude == 0 then return end
-            local ray = workspace:Raycast(hrp.Position, dir.Unit * 4, rayParams)
-            if ray and ray.Instance and ray.Instance.CanCollide then
-                local pared = ray.Instance
-                pared.CanCollide = false
-                task.delay(0.4, function()
-                    pcall(function() pared.CanCollide = true end)
-                end)
-            end
-        end
-        local UserInputService = game:GetService("UserInputService")
-        local activos = {}
-        local function actualizarPresionando()
-            presionando = next(activos) ~= nil
-        end
-        local function conectar(bt, k)
-            bt.Active = true
-            bt.AutoButtonColor = false
-            bt.InputBegan:Connect(function(input)
-                local tipo = input.UserInputType
-                if tipo ~= Enum.UserInputType.Touch and tipo ~= Enum.UserInputType.MouseButton1 then return end
-                activos[input] = k
-                mov[k] = true
-                presionando = true
-            end)
-        end
-        if _G.FlyArrowEnd then pcall(function() _G.FlyArrowEnd:Disconnect() end) end
-        _G.FlyArrowEnd = UserInputService.InputEnded:Connect(function(input)
-            local kk = activos[input]
-            if not kk then return end
-            activos[input] = nil
-            mov[kk] = false
-            actualizarPresionando()
-        end)
-        conectar(up,"W")
-        conectar(left,"A")
-        conectar(right,"D")
-        conectar(down,"S")
-        conectar(upV,"Up")
-        conectar(downV,"Down")
-        bajar.MouseButton1Click:Connect(function()
-            SPEED = math.clamp(SPEED * 0.5, 0.5, 64)
-            V_SPEED = math.clamp(V_SPEED * 0.5, 0.5, 64)
-        end)
-        subir.MouseButton1Click:Connect(function()
-            SPEED = math.clamp(SPEED * 2, 0.5, 64)
-            V_SPEED = math.clamp(V_SPEED * 2, 0.5, 64)
-        end)
-        if _G.FlyCon1 then _G.FlyCon1:Disconnect() end
-        if _G.FlyCon2 then _G.FlyCon2:Disconnect() end
-        _G.FlyCon1 = RunService.RenderStepped:Connect(function(dt)
-            if not _G.CKO_FLYAURA_GUI or not _G.CKO_FLYAURA_GUI.Parent then return end
-            pad.Visible = true
-            if ALTURA.antiRegreso then
-                -- teleport anti-regreso: solo tras subir y solo si te jalan hacia abajo de golpe; te devuelve a donde ibas
-                local c0 = lp.Character
-                local r0 = c0 and c0:FindFirstChild("HumanoidRootPart")
-                if r0 and c0 == lastChar and lastPos and os.clock() - ultimoSubir < RETURN_WINDOW then
-                    local caidaNormal = math.max(0, -r0.AssemblyLinearVelocity.Y) * dt
-                    if lastPos.Y - r0.Position.Y > RETURN_DIST + caidaNormal then
-                        r0.CFrame = CFrame.new(lastPos) * r0.CFrame.Rotation
-                    end
-                end
-                lastChar = c0
-                lastPos = r0 and r0.Position or nil
-            end
-            if not presionando then return end
-            local char = lp.Character
-            if not char then return end
-            local hrp = char:FindFirstChild("HumanoidRootPart")
-            if not hrp then return end
-            local hum = char:FindFirstChildOfClass("Humanoid")
-            if not hum then return end
-            if mov.Up or mov.Down or mov.W or mov.A or mov.S or mov.D then
-                hum:ChangeState(Enum.HumanoidStateType.Flying)
-                hrp.AssemblyLinearVelocity = Vector3.new(hrp.AssemblyLinearVelocity.X * 0.1, 0, hrp.AssemblyLinearVelocity.Z * 0.1)
-            end
-            noclipPared()
-            local cam = workspace.CurrentCamera.CFrame
-            local dir = Vector3.new(0,0,0)
-            if mov.W then dir += Vector3.new(cam.LookVector.X,0,cam.LookVector.Z) end
-            if mov.S then dir -= Vector3.new(cam.LookVector.X,0,cam.LookVector.Z) end
-            if mov.A then dir -= Vector3.new(cam.RightVector.X,0,cam.RightVector.Z) end
-            if mov.D then dir += Vector3.new(cam.RightVector.X,0,cam.RightVector.Z) end
-            if dir.Magnitude > 0 then hrp.CFrame = hrp.CFrame + dir.Unit * SPEED end
-            if mov.Up and not (ALTURA.activo and hrp.Position.Y + V_SPEED > ALTURA.maxY) then
-                hrp.CFrame = hrp.CFrame + Vector3.new(0, V_SPEED, 0)
-                ultimoSubir = os.clock()
-            end
-            if mov.Down then hrp.CFrame = hrp.CFrame - Vector3.new(0, V_SPEED, 0) end
-            ALTURA.ultimaY, ALTURA.t = hrp.Position.Y, os.clock()
-            ALTURA.sano = hum.Health >= hum.MaxHealth * 0.99
-            if ALTURA.antiRegreso then lastPos = hrp.Position end
-        end)
-        _G.FlyCon2 = RunService.Heartbeat:Connect(function()
-            if not presionando then
-                local char = lp.Character
-                if char then
-                    local hum = char:FindFirstChildOfClass("Humanoid")
-                    if hum and hum:GetState() == Enum.HumanoidStateType.Flying then
-                        hum:ChangeState(Enum.HumanoidStateType.Running)
-                    end
-                end
-            end
-        end)
-    end
-})
 
 end
 
@@ -3388,9 +3074,6 @@ do
         if fly.up or (not typing and UserInputService:IsKeyDown(Enum.KeyCode.E)) then dir += Vector3.yAxis end
         if fly.down or (not typing and UserInputService:IsKeyDown(Enum.KeyCode.Q)) then dir -= Vector3.yAxis end
         if dir.Magnitude > 0 then fly.pos += dir.Unit * flySpeed * dt end
-        fly.pos = Vector3.new(fly.pos.X, ALTURA.limitar(fly.pos.Y), fly.pos.Z)
-        ALTURA.ultimaY, ALTURA.t = fly.pos.Y, os.clock()
-        ALTURA.sano = hum.Health >= hum.MaxHealth * 0.99
         root.AssemblyLinearVelocity = Vector3.zero
         root.AssemblyAngularVelocity = Vector3.zero
         root.CFrame = CFrame.lookAt(fly.pos, fly.pos + fly.flat)
@@ -3405,7 +3088,6 @@ do
 
     local function flyStart()
         if flyEnabled then return end
-        ALTURA.instalarHooks()
         flyWanted, flyEnabled = true, true
         fly.pos = nil
         upBtn.Visible = UserInputService.TouchEnabled
@@ -3572,26 +3254,6 @@ do
         Value = { Min = 50, Max = 300, Default = 100 },
         Callback = function(v) flySpeed = v end
     })
-    ALTURA.toggleObj = Movimiento:Toggle({
-        Title = "limitar altura (fly y flyaura)",
-        Default = ALTURA.activo,
-        Callback = function(v) ALTURA.activo = v == true ALTURA.guardar() end
-    })
-    Movimiento:Toggle({
-        Title = "flyaura anti-regreso (teleport)",
-        Default = true,
-        Callback = function(v) ALTURA.antiRegreso = v == true end
-    })
-    ALTURA.sliderObj = Movimiento:Slider({
-        Title = "altura máx (Y)",
-        Value = { Min = -500, Max = 5000, Default = math.clamp(ALTURA.maxY, -500, 5000) },
-        Callback = function(v) ALTURA.maxY = v ALTURA.guardar() end
-    })
-    Movimiento:Toggle({
-        Title = "aprender límite al reiniciar",
-        Default = true,
-        Callback = function(v) ALTURA.aprender = v == true end
-    })
     UserInputService.InputBegan:Connect(function(input, processed)
         if processed or input.KeyCode ~= Enum.KeyCode.F then return end
         if flyToggle and flyToggle.Set then flyToggle:Set(not flyWanted) end
@@ -3688,42 +3350,70 @@ end
 
 
 
+-- Anti-kick del cliente + registro: bloquea LocalPlayer:Kick() llamado por scripts del juego y escribe quién lo pidió.
+-- Un kick hecho por el SERVIDOR no se puede bloquear desde el cliente.
+do
+    getgenv().CKO_KICKS = getgenv().CKO_KICKS or {}
+    if not getgenv().CKO_ANTIKICK_HOOK and hookmetamethod and getnamecallmethod and checkcaller then
+        getgenv().CKO_ANTIKICK_HOOK = true
+        local envolver = newcclosure or function(f) return f end
+        local viejo
+        viejo = hookmetamethod(game, "__namecall", envolver(function(self, ...)
+            if getnamecallmethod() == "Kick" and self == game:GetService("Players").LocalPlayer and not checkcaller() then
+                local motivo = tostring((...))
+                local rastro = debug.traceback()
+                table.insert(getgenv().CKO_KICKS, { t = os.clock(), motivo = motivo, rastro = rastro })
+                warn("[CKO HUB] kick bloqueado. Motivo: " .. motivo .. "\n" .. rastro)
+                pcall(function()
+                    game:GetService("StarterGui"):SetCore("SendNotification", { Title = "CKO HUB", Text = "Kick bloqueado: " .. motivo, Duration = 6 })
+                end)
+                return
+            end
+            return viejo(self, ...)
+        end))
+    end
+end
 getgenv().RoxhubTargetPart = nil
 local oldNamecall
 local function InstalarHookRaycast()
     if oldNamecall then return end
     if not (hookmetamethod and getnamecallmethod and checkcaller) then return end
-    oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+    local envolver = newcclosure or function(f) return f end
+    oldNamecall = hookmetamethod(game, "__namecall", envolver(function(self, ...)
         local method = getnamecallmethod()
-        if not checkcaller() and getgenv().RoxhubTargetPart then
-            if method == "Raycast" and self == workspace then
+        if method == "Raycast" and self == workspace and getgenv().RoxhubTargetPart and not checkcaller() then
+            local args = table.pack(...)
+            local ok, res = pcall(function()
                 local target = getgenv().RoxhubTargetPart
-                if target and target.Parent then
-                    local origin, direction, p3 = ...
-                    if typeof(direction) == "Vector3" and direction.Magnitude > 20 then
-                        local cameraOrigin = workspace.CurrentCamera.CFrame.Position
-                        if (origin - cameraOrigin).Magnitude >= 1 then
-                            local newDir = (target.Position - origin).Unit * 5000
-                            return oldNamecall(self, origin, newDir, p3)
-                        end
-                    end
-                else
-                    getgenv().RoxhubTargetPart = nil
-                end
+                if not (target and target.Parent) then getgenv().RoxhubTargetPart = nil return nil end
+                local origin, direction = args[1], args[2]
+                if typeof(origin) ~= "Vector3" or typeof(direction) ~= "Vector3" or direction.Magnitude <= 20 then return nil end
+                local cam = workspace.CurrentCamera
+                if not cam or (origin - cam.CFrame.Position).Magnitude < 1 then return nil end
+                local delta = target.Position - origin
+                if delta.Magnitude < 0.01 then return nil end
+                return delta.Unit * 5000
+            end)
+            if ok and res then
+                local nuevoArgs = { table.unpack(args, 1, args.n) }
+                nuevoArgs[2] = res
+                method = "Raycast"
+                return oldNamecall(self, table.unpack(nuevoArgs, 1, args.n))
             end
         end
         return oldNamecall(self, ...)
-    end)
+    end))
 end
 task.spawn(function()
     local params = RaycastParams.new() params.FilterType = Enum.RaycastFilterType.Exclude
     while task.wait(0.1) do
+        local okLoop, errLoop = pcall(function()
         if (autoShootEnabled or autoShootAgresivoEnabled) and not estaEnLobby() then
             local char = LP.Character
-            if not char or not char:FindFirstChild("HumanoidRootPart") then continue end
+            if not char or not char:FindFirstChild("HumanoidRootPart") then return end
             local arma = char:FindFirstChildOfClass("Tool")
-            if not arma or not arma:FindFirstChild("Handle") then getgenv().RoxhubTargetPart = nil continue end
-            if esCuchillo(arma) then getgenv().RoxhubTargetPart = nil continue end
+            if not arma or not arma:FindFirstChild("Handle") then getgenv().RoxhubTargetPart = nil return end
+            if esCuchillo(arma) then getgenv().RoxhubTargetPart = nil return end
             local closestPart = nil local shortest = math.huge
             local myPos = char.HumanoidRootPart.Position local headPos = char:FindFirstChild("Head") and char.Head.Position or myPos
             for _, p in pairs(Players:GetPlayers()) do
@@ -3746,13 +3436,16 @@ task.spawn(function()
             end
             if closestPart then InstalarHookRaycast() getgenv().RoxhubTargetPart = closestPart pcall(function() arma:Activate() task.delay(0.05, function() if arma.Parent == char then arma:Deactivate() end end) end) task.wait(0.2) else getgenv().RoxhubTargetPart = nil end
         end
+        end)
+        if not okLoop then getgenv().RoxhubTargetPart = nil end
     end
 end)
 task.spawn(function()
     local params = RaycastParams.new() params.FilterType = Enum.RaycastFilterType.Exclude
     while task.wait(0.1) do
+        local okLoop, errLoop = pcall(function()
         if (silentAimManualEnabled or silentAimFovEnabled) and not estaEnLobby() then
-            local char = LP.Character if not char or not char:FindFirstChild("HumanoidRootPart") then continue end
+            local char = LP.Character if not char or not char:FindFirstChild("HumanoidRootPart") then return end
             local closestPart = nil local shortestCenter = math.huge local shortestDist = math.huge
             local myPos = char.HumanoidRootPart.Position local headPos = char:FindFirstChild("Head") and char.Head.Position or myPos
             for _, p in pairs(Players:GetPlayers()) do
@@ -3778,8 +3471,45 @@ task.spawn(function()
             end
             if closestPart then InstalarHookRaycast() getgenv().RoxhubTargetPart = closestPart else if not autoShootEnabled and not autoShootAgresivoEnabled then getgenv().RoxhubTargetPart = nil end end
         end
+        end)
+        if not okLoop then getgenv().RoxhubTargetPart = nil end
     end
 end)
+
+-- Guardia de fin de partida: cuando la partida termina (o sales de ella) pausa kill all, auto shoot y atrás,
+-- y los vuelve a prender cuando empieza la siguiente. Los botones del menú no se tocan.
+do
+    local guardado, fueraDesde = nil, nil
+    task.spawn(function()
+        while task.wait(0.25) do
+            local ok, dentro = pcall(IsInMatchStrict)
+            dentro = ok and dentro == true
+            if dentro then
+                fueraDesde = nil
+                if guardado then
+                    local g = guardado
+                    guardado = nil
+                    AtrasEnabled, altoFireEnabled = g.atras, g.alto
+                    autoShootEnabled, autoShootAgresivoEnabled, autoSacarArmaEnabled = g.shoot, g.agresivo, g.sacar
+                    if g.atras then task.spawn(LoopAtrasSolo) end
+                    if g.killall and _G.CKOHUB_SetKillAll then pcall(_G.CKOHUB_SetKillAll, true) end
+                end
+            else
+                fueraDesde = fueraDesde or os.clock()
+                if not guardado and os.clock() - fueraDesde >= 0.75
+                    and (AtrasEnabled or altoFireEnabled or autoShootEnabled or autoShootAgresivoEnabled or KillAllEnabled) then
+                    guardado = {
+                        atras = AtrasEnabled, alto = altoFireEnabled, shoot = autoShootEnabled,
+                        agresivo = autoShootAgresivoEnabled, sacar = autoSacarArmaEnabled, killall = KillAllEnabled,
+                    }
+                    AtrasEnabled, altoFireEnabled, autoShootEnabled, autoShootAgresivoEnabled = false, false, false, false
+                    getgenv().RoxhubTargetPart = nil
+                    if KillAllEnabled and _G.CKOHUB_SetKillAll then pcall(_G.CKOHUB_SetKillAll, false) end
+                end
+            end
+        end
+    end)
+end
 
 local function isCharacterInvisible(char)
     if not char then return false end
@@ -5805,15 +5535,8 @@ Visuales:Section({ Title = "hitbox expander", Icon = "solar:box-bold" })
 
 local hitboxEnabled = false
 local hitboxInvisible = false
-local hitboxSize = 8 -- ancho y fondo, en studs (sin calibrar: valor inicial mío)
+local hitboxSize = 3.5
 local hitboxColor = Color3.fromRGB(0, 0, 0)
-local HBX = {
-    altura = 8,          -- studs (sin calibrar: valor inicial mío)
-    cuerpoReal = true,   -- agranda el HumanoidRootPart real del enemigo en vez de añadir una parte aparte
-    objetivos = {},      -- [jugador] = HumanoidRootPart de un enemigo vivo, lo llena el ciclo lento
-    original = setmetatable({}, { __mode = "k" }), -- [parte] = valores originales, para restaurar
-    conexion = nil,
-}
 
 local function limpiarHitboxes()
     for _, targetPlayer in ipairs(Players:GetPlayers()) do
@@ -5825,56 +5548,12 @@ local function limpiarHitboxes()
     end
 end
 
-function HBX.restaurarUno(root)
-    local o = root and HBX.original[root]
-    if not o then return end
-    HBX.original[root] = nil
-    if root.Parent then
-        pcall(function()
-            root.Size = o.Size
-            root.CanCollide = o.CanCollide
-            root.Transparency = o.Transparency
-            root.Color = o.Color
-        end)
-    end
-end
-
-function HBX.restaurar()
-    for parte in pairs(HBX.original) do HBX.restaurarUno(parte) end
-end
-
--- cada frame: mantiene el tamaño del cuerpo real aunque el juego o el motor lo cambien
-function HBX.aplicar()
-    if not hitboxEnabled or not HBX.cuerpoReal then return end
-    local tam = Vector3.new(hitboxSize, HBX.altura, hitboxSize)
-    local trans = hitboxInvisible and 1 or 0.6
-    for _, root in pairs(HBX.objetivos) do
-        if root.Parent then
-            if not HBX.original[root] then
-                HBX.original[root] = { Size = root.Size, CanCollide = root.CanCollide, Transparency = root.Transparency, Color = root.Color }
-            end
-            if root.Size ~= tam then root.Size = tam end
-            if root.CanCollide then root.CanCollide = false end
-            if root.Transparency ~= trans then root.Transparency = trans end
-            if root.Color ~= hitboxColor then root.Color = hitboxColor end
-            if not root.CanQuery then root.CanQuery = true end
-        end
-    end
-end
-
 Visuales:Toggle({
     Title = "hitbox [visible]",
     Value = false,
     Callback = function(Value)
         hitboxEnabled = Value
-        if Value then
-            if not HBX.conexion then HBX.conexion = RunService.Heartbeat:Connect(HBX.aplicar) end
-        else
-            if HBX.conexion then HBX.conexion:Disconnect() HBX.conexion = nil end
-            table.clear(HBX.objetivos)
-            HBX.restaurar()
-            limpiarHitboxes()
-        end
+        if not Value then limpiarHitboxes() end
     end
 })
 
@@ -5884,27 +5563,11 @@ Visuales:Toggle({
     Callback = function(Value) hitboxInvisible = Value end
 })
 
-Visuales:Toggle({
-    Title = "hitbox en el cuerpo real",
-    Value = true,
-    Callback = function(Value)
-        HBX.cuerpoReal = Value
-        if not Value then HBX.restaurar() end
-    end
-})
-
 Visuales:Slider({
     Title = "tamaño",
     Step = 0.5,
-    Value = { Min = 1.0, Max = 60.0, Default = 8.0 },
+    Value = { Min = 1.0, Max = 35.0, Default = 3.5 },
     Callback = function(v) hitboxSize = v end
-})
-
-Visuales:Slider({
-    Title = "altura",
-    Step = 0.5,
-    Value = { Min = 1.0, Max = 60.0, Default = 8.0 },
-    Callback = function(v) HBX.altura = v end
 })
 
 Visuales:Colorpicker({
@@ -5918,48 +5581,50 @@ task.spawn(function()
         if not hitboxEnabled then continue end
         if not IsInMatchStrict() then
             limpiarHitboxes()
-            table.clear(HBX.objetivos)
-            HBX.restaurar()
             continue
         end
-        local tamanoObjetivo = Vector3.new(hitboxSize, HBX.altura, hitboxSize)
+        local tamanoObjetivo = Vector3.new(hitboxSize, hitboxSize, hitboxSize)
         local transObjetivo = hitboxInvisible and 1 or 0.6
         for _, targetPlayer in ipairs(Players:GetPlayers()) do
-            local character = targetPlayer.Character
-            local rootPart = character and character:FindFirstChild("HumanoidRootPart")
-            local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-            local hitbox = character and character:FindFirstChild(_ST.tag("CKOHUB_HITBOX"))
-            if targetPlayer ~= player and isEnemy(targetPlayer) and rootPart and humanoid and humanoid.Health > 0 then
-                HBX.objetivos[targetPlayer] = rootPart
-                if HBX.cuerpoReal then
-                    if hitbox then hitbox:Destroy() end
-                elseif not hitbox then
-                    hitbox = Instance.new("Part")
-                    hitbox.Name = _ST.tag("CKOHUB_HITBOX")
-                    hitbox.Size = tamanoObjetivo
-                    hitbox.Transparency = transObjetivo
-                    hitbox.Color = hitboxColor
-                    hitbox.CanCollide = false
-                    hitbox.CanTouch = true
-                    hitbox.CollisionGroup = rootPart.CollisionGroup
-                    hitbox.Massless = true
-                    hitbox.CanQuery = true
-                    hitbox.CFrame = rootPart.CFrame
-                    hitbox.Parent = character
-                    local weld = Instance.new("WeldConstraint")
-                    weld.Part0 = rootPart
-                    weld.Part1 = hitbox
-                    weld.Parent = hitbox
-                else
-                    if hitbox.Size ~= tamanoObjetivo then hitbox.Size = tamanoObjetivo end
-                    if hitbox.Transparency ~= transObjetivo then hitbox.Transparency = transObjetivo end
-                    if hitbox.Color ~= hitboxColor then hitbox.Color = hitboxColor end
-                    if not hitbox.CanQuery then hitbox.CanQuery = true end
+            if targetPlayer ~= player and isEnemy(targetPlayer) then
+                local character = targetPlayer.Character
+                if character then
+                    local rootPart = character:FindFirstChild("HumanoidRootPart")
+                    local humanoid = character:FindFirstChildOfClass("Humanoid")
+                    if rootPart and humanoid and humanoid.Health > 0 then
+                        local hitbox = character:FindFirstChild(_ST.tag("CKOHUB_HITBOX"))
+                        if not hitbox then
+                            hitbox = Instance.new("Part")
+                            hitbox.Name = _ST.tag("CKOHUB_HITBOX")
+                            hitbox.Size = tamanoObjetivo
+                            hitbox.Transparency = transObjetivo
+                            hitbox.Color = hitboxColor
+                            hitbox.CanCollide = false
+                            hitbox.Massless = true
+                            hitbox.CanQuery = true
+                            hitbox.CFrame = rootPart.CFrame
+                            hitbox.Parent = character
+                            local weld = Instance.new("WeldConstraint")
+                            weld.Part0 = rootPart
+                            weld.Part1 = hitbox
+                            weld.Parent = hitbox
+                        else
+                            if hitbox.Size ~= tamanoObjetivo then hitbox.Size = tamanoObjetivo end
+                            if hitbox.Transparency ~= transObjetivo then hitbox.Transparency = transObjetivo end
+                            if hitbox.Color ~= hitboxColor then hitbox.Color = hitboxColor end
+                            if not hitbox.CanQuery then hitbox.CanQuery = true end
+                        end
+                    else
+                        local hitbox = character:FindFirstChild(_ST.tag("CKOHUB_HITBOX"))
+                        if hitbox then hitbox:Destroy() end
+                    end
                 end
             else
-                HBX.objetivos[targetPlayer] = nil
-                HBX.restaurarUno(rootPart)
-                if hitbox then hitbox:Destroy() end
+                local char = targetPlayer.Character
+                if char then
+                    local hb = char:FindFirstChild(_ST.tag("CKOHUB_HITBOX"))
+                    if hb then hb:Destroy() end
+                end
             end
         end
     end
